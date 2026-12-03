@@ -1,11 +1,19 @@
 import { expect, Page } from "@playwright/test";
 import { test } from "../../configs/smoke-test.options";
 
+/** Text of the "N extensions found" label above the search results. */
+const RESULT_COUNT_TEXT = /extensions found/;
+
+/** Selector for the extension cards in the search results. */
+const EXTENSION_CARD = 'a[href*="/extension/"]';
+
 test.describe('OpenVSX', () => {
 
   test.beforeEach(async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/search');
     await page.waitForLoadState('networkidle');
+    // the result count is rendered as 0 before the search results arrive
+    await waitForResultCount(page, count => count > 0);
   });
 
   test.afterEach(async ({ page }) => {
@@ -20,26 +28,29 @@ test.describe('OpenVSX', () => {
     let seenNumberOfExtensions = await countExtensionsOnPage(page);
     while (seenNumberOfExtensions < minNumberOfExtensions) {
       await page.mouse.wheel(0, 500);
+      await page.waitForTimeout(500);
       seenNumberOfExtensions = await countExtensionsOnPage(page);
     }
     expect(seenNumberOfExtensions).toBeGreaterThanOrEqual(minNumberOfExtensions);
   });
 
   test('allows to search and select an extension, and read details about it and download it', async ({ page, extensionToOpen }) => {
-    // search and open the extension
-    await page.getByPlaceholder('Search').fill(extensionToOpen.searchTerm);
-    await page.getByRole('link', { name: extensionToOpen.heading }).click();
+    // search and open the extension; typing in the search box updates the results
+    await page.getByRole('searchbox').fill(extensionToOpen.searchTerm);
+    const extensionLink = page.getByRole('link', { name: extensionToOpen.heading, exact: true });
+    await extensionLink.waitFor({ timeout: 30000 });
+    await extensionLink.click();
 
     // check details of the extension
     await expect(page.getByRole('heading', { name: extensionToOpen.heading, exact: true })).toBeVisible();
-    await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: /Overview/ })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Homepage' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Repository' })).toBeVisible();
     await expect(page.getByText('K downloads')).toBeVisible();
 
     // check tabs of the extension
-    await expect(page.getByRole('tab', { name: 'Changes' })).toBeVisible();
-    await expect(page.getByRole('tab', { name: 'Ratings & Reviews' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: /Changes/ })).toBeVisible();
+    await expect(page.getByRole('tab', { name: /Ratings & Reviews/ })).toBeVisible();
 
     // check version switcher of the extension
     expect(await page.getByLabel('Version').getByRole('option').count()).toBeGreaterThan(0);
@@ -55,13 +66,14 @@ test.describe('OpenVSX', () => {
 
   test('allows to search by search terms with changing number of results', async ({ page, searchTerms }) => {
     const initialResultCount = await getResultCount(page);
+    const searchBox = page.getByRole('searchbox');
     for (const extensionToCheck of searchTerms) {
       // reset search term
-      await page.getByPlaceholder('Search').clear();
+      await searchBox.fill('');
       await waitForResultCount(page, count => count === initialResultCount);
 
       // search extension and wait for result count to change
-      await page.getByPlaceholder('Search').fill(extensionToCheck);
+      await searchBox.fill(extensionToCheck);
       await waitForResultCount(page, count => count < initialResultCount);
 
       // check we found at least 1 extension with the search tearm
@@ -74,8 +86,7 @@ test.describe('OpenVSX', () => {
     const initialResultCount = await getResultCount(page);
     for (const category of categories) {
       // search extension and wait for result count to change
-      await page.getByRole('combobox').filter({ hasText: 'All Categories' }).click();
-      await page.getByRole('option', { name: category }).click();
+      await page.getByRole('button', { name: category, exact: true }).click();
       await waitForResultCount(page, count => count < initialResultCount);
 
       // check we found at least 1 extension with the search term
@@ -83,8 +94,7 @@ test.describe('OpenVSX', () => {
       expect(resultCount).toBeGreaterThan(0);
 
       // switch back to main category
-      await page.getByRole('combobox').filter({ hasText: category }).click();
-      await page.getByRole('option', { name: 'All Categories' }).click();
+      await page.getByRole('button', { name: 'All categories', exact: true }).click();
       await waitForResultCount(page, count => count === initialResultCount);
     }
   });
@@ -92,15 +102,19 @@ test.describe('OpenVSX', () => {
 });
 
 async function getResultCount(page: Page): Promise<number> {
-  const resultsText = await page.getByText('Results').innerText();
-  return Number.parseInt(resultsText.split(' ')[0]);
+  const resultsText = await page.getByText(RESULT_COUNT_TEXT).first().innerText();
+  const match = resultsText.match(/([\d,]+)\s+extensions found/);
+  if (!match) {
+    throw new Error(`Unexpected result count text: "${resultsText}"`);
+  }
+  return Number.parseInt(match[1].replace(/,/g, ''), 10);
 }
 
 function countExtensionsOnPage(page: Page): Promise<number> {
-  return page.locator('.MuiPaper-root.MuiPaper-elevation').count();
+  return page.locator(EXTENSION_CARD).count();
 }
 
-async function waitForResultCount(page: Page, predicate: (count: number) => boolean, timeout = 10000) {
+async function waitForResultCount(page: Page, predicate: (count: number) => boolean, timeout = 30000) {
   const startTime = Date.now();
 
   let currentCount;
